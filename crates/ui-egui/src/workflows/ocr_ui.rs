@@ -14,6 +14,20 @@ use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
 
+pub(super) const COMBINED_LANGUAGE: &str = "ru+en";
+
+pub(super) fn ocr_language_supported(language: &str) -> bool {
+    language == COMBINED_LANGUAGE || LANGUAGES.iter().any(|(code, _)| *code == language)
+}
+
+pub(super) fn ocr_language_choices() -> Vec<(&'static str, &'static str)> {
+    LANGUAGES.iter().copied().chain(std::iter::once((COMBINED_LANGUAGE, "Russian + English"))).collect()
+}
+
+pub(super) fn engine_for_ocr_language(language: &str, engine: EngineChoice) -> EngineChoice {
+    if language == COMBINED_LANGUAGE && engine == EngineChoice::Ocrs { EngineChoice::Tesseract } else { engine }
+}
+
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
 use crate::PdfCraftApp;
@@ -110,7 +124,7 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+        if let Some(l) = v["language"].as_str().filter(|l| ocr_language_supported(l)) {
             self.language = l.to_string();
         }
         if let Some(e) = v["engine"].as_str() {
@@ -123,6 +137,7 @@ impl OcrDraft {
             // default, not as "Primary only" (which would never bring in the second engine).
             self.strategy = self.engine.default_strategy();
         }
+        self.engine = engine_for_ocr_language(&self.language, self.engine);
         if let Some(m) = v["output_mode"].as_str() {
             self.output_mode = OutputMode::parse(m);
         }
@@ -312,12 +327,13 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
+    if let Some(l) = fields.text("language").filter(|l| ocr_language_supported(l)) {
         d.language = l.to_string();
     }
     if let Some(e) = fields.text("engine") {
         d.engine = EngineChoice::parse(e);
     }
+    d.engine = engine_for_ocr_language(&d.language, d.engine);
     if let Some(s) = fields.text("strategy") {
         d.strategy = parse_strategy(s);
     }
@@ -353,7 +369,8 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
     let reason = engine_unavailable_text(engine);
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let language = fields.text("language").unwrap_or_default().to_string();
+    let languages = ocr_language_choices().iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -369,6 +386,9 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         if let Some(why) = engine_unavailable_text(choice) {
             engine_row = engine_row.disabled_option(choice.name(), why);
         }
+    }
+    if language == COMBINED_LANGUAGE {
+        engine_row = engine_row.disabled_option(EngineChoice::Ocrs.name(), tl!("Russian + English requires Tesseract"));
     }
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Primary only")),
@@ -1528,6 +1548,33 @@ mod tests {
         let mut explicit = OcrDraft::default();
         explicit.apply_pref(&serde_json::json!({ "engine": "auto", "strategy": "primary" }));
         assert_eq!((explicit.engine, explicit.strategy), (EngineChoice::Auto, MergeStrategy::PrimaryOnly));
+    }
+
+    #[test]
+    fn the_ui_offers_and_persists_russian_english_and_uses_tesseract() {
+        assert!(ocr_language_choices().iter().any(|(code, _)| *code == COMBINED_LANGUAGE));
+        assert!(ocr_language_supported(COMBINED_LANGUAGE));
+
+        let mut draft = OcrDraft::default();
+        draft.apply_pref(&serde_json::json!({ "language": "ru+en" }));
+        assert_eq!(draft.language, COMBINED_LANGUAGE);
+        assert_eq!(draft.engine, EngineChoice::Tesseract, "the built-in engine cannot read the combined language");
+
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&draft.to_pref());
+        assert_eq!(restored.language, COMBINED_LANGUAGE);
+        assert_eq!(restored.engine, EngineChoice::Tesseract);
+    }
+
+    #[test]
+    fn the_ui_keeps_english_defaults_and_respects_an_explicit_auto_engine() {
+        let mut english = OcrDraft::default();
+        english.apply_pref(&serde_json::json!({ "language": "en" }));
+        assert_eq!((english.language.as_str(), english.engine), ("en", EngineChoice::Ocrs));
+
+        let mut automatic = OcrDraft::default();
+        automatic.apply_pref(&serde_json::json!({ "language": "ru+en", "engine": "auto" }));
+        assert_eq!((automatic.language.as_str(), automatic.engine), (COMBINED_LANGUAGE, EngineChoice::Auto));
     }
 
     /// Two inputs of one file name (from different folders, or differing only in case) would

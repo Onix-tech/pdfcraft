@@ -154,7 +154,7 @@ fn language_name(code: &str, name: &str) -> String {
 
 /// The Engine dropdown's entries. An engine that cannot run is disabled and says why; the others
 /// say what they do. Automatic's description names the Strategy that combines the two.
-fn engine_entries() -> Vec<Entry<EngineChoice>> {
+fn engine_entries(language: &str) -> Vec<Entry<EngineChoice>> {
     [
         (EngineChoice::Auto, engine_label(EngineChoice::Auto), tl!("Both engines, combined as the Strategy says")),
         (EngineChoice::Ocrs, engine_label(EngineChoice::Ocrs), tl!("The built-in engine (pure Rust)")),
@@ -163,9 +163,13 @@ fn engine_entries() -> Vec<Entry<EngineChoice>> {
     .into_iter()
     .map(|(choice, label, what)| {
         let entry = Entry::new(choice, label);
-        match pdfcraft_engine::ocr::engine_unavailable_reason(choice) {
-            Some(reason) => entry.disabled_reason(crate::i18n::t(&reason).to_string()),
-            None => entry.description(what),
+        if language == ocr_ui::COMBINED_LANGUAGE && choice == EngineChoice::Ocrs {
+            entry.disabled_reason(tl!("Russian + English requires Tesseract"))
+        } else {
+            match pdfcraft_engine::ocr::engine_unavailable_reason(choice) {
+                Some(reason) => entry.disabled_reason(crate::i18n::t(&reason).to_string()),
+                None => entry.description(what),
+            }
         }
     })
     .collect()
@@ -201,8 +205,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let page_done = review && v.review.verified_pages.contains(&v.current);
 
     let languages: Vec<Entry<String>> =
-        pdfcraft_engine::ocr::LANGUAGES.iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
-    let engines = engine_entries();
+        ocr_ui::ocr_language_choices().iter().map(|(code, name)| Entry::new((*code).to_string(), language_name(code, name))).collect();
+    let engines = engine_entries(&d.language);
     let strategies = [
         (MergeStrategy::PrimaryOnly, tl!("Use the chosen engine's reading alone")),
         (MergeStrategy::ConfidenceWeighted, tl!("Add a second engine's reading when the first is unsure")),
@@ -337,6 +341,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     if verified != page_done {
         n.toggle_page_verified = true;
     }
+    d.engine = ocr_ui::engine_for_ocr_language(&d.language, d.engine);
     // Automatic with "Primary only" would never run the second engine: the pick moves the strategy to
     // Automatic's own default.
     if d.engine != engine_before && d.engine == EngineChoice::Auto && d.strategy == MergeStrategy::PrimaryOnly {
