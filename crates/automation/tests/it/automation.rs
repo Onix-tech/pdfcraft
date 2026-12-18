@@ -825,6 +825,19 @@ fn tool_schema_enums_have_one_json_type() {
 }
 
 #[test]
+fn combined_ocr_language_is_advertised_only_by_supported_tools() {
+    let table = tools();
+    let recognize = table.iter().find(|tool| tool.name == "ocr_recognize").unwrap();
+    let recognize_languages = recognize.input_schema["properties"]["language"]["enum"].as_array().unwrap();
+    assert!(recognize_languages.iter().any(|value| value == "ru+en"), "{recognize_languages:?}");
+    for name in ["ocr_words", "ocr_recognize_files"] {
+        let definition = table.iter().find(|tool| tool.name == name).unwrap();
+        let values = definition.input_schema["properties"]["language"]["enum"].as_array().unwrap();
+        assert!(!values.iter().any(|value| value == "ru+en"), "{name}: {values:?}");
+    }
+}
+
+#[test]
 fn explicit_font_and_disjoint_ranges_save_reopen_through_tools() {
     let dir = workdir("font-ranges");
     std::fs::write(dir.join("inter.ttf"), include_bytes!("../../../../assets/fonts/Inter-Regular.ttf")).unwrap();

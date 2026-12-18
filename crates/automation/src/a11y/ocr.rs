@@ -12,7 +12,8 @@ impl Automation {
             settings.dpi = d.clamp(72.0, 600.0) as f32;
         }
         if let Some(l) = a.opt_str("language")? {
-            if !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
+            let combined = l == "ru+en";
+            if !combined && !pdfcraft_engine::ocr::LANGUAGES.iter().any(|x| x.0 == l) {
                 return Err(ToolError::InvalidArgs(format!(
                     "unsupported language {l:?} (supported: {})",
                     pdfcraft_engine::ocr::LANGUAGES.iter().map(|(c, _)| *c).collect::<Vec<_>>().join(", ")
@@ -27,6 +28,9 @@ impl Automation {
                 "auto" | "automatic" | "ensemble" => EngineChoice::Auto,
                 other => return Err(ToolError::InvalidArgs(format!("unsupported engine {other:?} (ocrs, tesseract or auto)"))),
             };
+        }
+        if settings.language == "ru+en" && settings.engine == pdfcraft_engine::ocr::EngineChoice::Ocrs {
+            return Err(ToolError::InvalidArgs("language ru+en requires engine tesseract or auto; ocrs does not support combined languages".into()));
         }
         settings.strategy = match a.opt_str("strategy")? {
             Some(s) => match s.trim().to_ascii_lowercase().as_str() {

@@ -63,8 +63,15 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
 /// anything unknown falls back to `"eng"`.
 pub fn language_code(code: &str) -> &'static str {
+    if code.trim().eq_ignore_ascii_case("ru+en") {
+        return "rus+eng";
+    }
     let c = code.trim().to_ascii_lowercase();
     LANGUAGE_CODES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or("eng")
+}
+
+fn has_rus_eng(languages: &[(String, String)]) -> bool {
+    languages.iter().any(|(code, _)| code == "rus") && languages.iter().any(|(code, _)| code == "eng")
 }
 
 /// The user-configured program location, when valid: `$PDFCRAFT_TESSERACT` (a user
@@ -476,6 +483,12 @@ impl Recognizer for TesseractCli {
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
         let lang = language_code(&options.language);
+        if lang == "rus+eng" {
+            let available = self.languages();
+            if !has_rus_eng(&available) {
+                return Err(OcrError::NoTesseract("the rus+eng language requires both rus and eng Tesseract models (--list-langs)".into()));
+            }
+        }
         let png = encode_png(image)?;
         let dir = TempDir::create()?;
         let png_path = dir.path.join("page.png");
@@ -678,6 +691,9 @@ mod tests {
 
     #[test]
     fn language_table_maps_and_falls_back() {
+        assert_eq!(language_code("ru+en"), "rus+eng");
+        assert_eq!(language_code("en"), "eng");
+        assert_eq!(language_code("ru"), "rus");
         assert_eq!(language_code("en"), "eng");
         assert_eq!(language_code(" EN "), "eng", "trimmed, case-insensitive");
         assert_eq!(language_code("de"), "deu");
@@ -693,6 +709,14 @@ mod tests {
             let mapped = language_code(code);
             assert!(LANGUAGE_CODES.iter().any(|(_, v)| *v == mapped), "{code:?} → {mapped:?} is not allow-listed");
         }
+    }
+
+    #[test]
+    fn combined_language_requires_both_tesseract_models() {
+        let both = vec![("rus".into(), "Russian".into()), ("eng".into(), "English".into())];
+        assert!(has_rus_eng(&both));
+        assert!(!has_rus_eng(&both[..1]));
+        assert!(!has_rus_eng(&both[1..]));
     }
 
     #[test]

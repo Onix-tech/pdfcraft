@@ -536,13 +536,13 @@ fn configured_tesseract(settings: &OcrSettings) -> Option<String> {
 /// asks for. "Automatic" is an ensemble when both engines are available; a named engine that
 /// cannot start fails with its cause named.
 pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
+    let engine = selected_engine(settings)?;
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
     // names its engines never starts it: only Tesseract and Automatic read anything from it,
     // so an ocrs-only job pays no process and no wait.
     let configured = configured_tesseract(settings);
-    let tesseract =
-        if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
+    let tesseract = if matches!(engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
     let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
     let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
     if cache.ocrs.is_none() {
@@ -550,7 +550,7 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
         cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
     }
     let ocrs = cache.ocrs.clone();
-    match settings.engine {
+    match engine {
         EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
         EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
         EngineChoice::Auto => match (ocrs, tesseract) {
@@ -559,6 +559,16 @@ pub fn recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
             (None, None) => Err(models_missing()),
         },
     }
+}
+
+fn selected_engine(settings: &OcrSettings) -> Result<EngineChoice, String> {
+    if settings.language.eq_ignore_ascii_case("ru+en") {
+        if settings.engine == EngineChoice::Ocrs {
+            return Err("language ru+en requires the Tesseract engine; ocrs does not support combined languages".into());
+        }
+        return Ok(EngineChoice::Tesseract);
+    }
+    Ok(settings.engine)
 }
 
 /// Why Tesseract cannot run, named for the user.
@@ -1690,6 +1700,17 @@ mod tests {
             Ok(r) => assert_eq!(r.primary.id(), "ocrs"),
             Err(e) => assert!(e.contains("models"), "{e}"),
         }
+    }
+
+    #[test]
+    fn combined_language_selects_tesseract_or_refuses_ocrs() {
+        let settings = |engine, language: &str| OcrSettings { engine, language: language.into(), ..Default::default() };
+        assert_eq!(selected_engine(&settings(EngineChoice::Auto, "ru+en")).unwrap(), EngineChoice::Tesseract);
+        assert_eq!(selected_engine(&settings(EngineChoice::Tesseract, "ru+en")).unwrap(), EngineChoice::Tesseract);
+        let error = selected_engine(&settings(EngineChoice::Ocrs, "ru+en")).unwrap_err();
+        assert!(error.contains("Tesseract") && error.contains("ocrs"), "{error}");
+        assert_eq!(selected_engine(&settings(EngineChoice::Auto, "en")).unwrap(), EngineChoice::Auto);
+        assert_eq!(selected_engine(&settings(EngineChoice::Ocrs, "ru")).unwrap(), EngineChoice::Ocrs);
     }
 
     /// An ocrs-only choice never starts the Tesseract probe: the probe is a `--list-langs`
